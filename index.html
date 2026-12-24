@@ -6,14 +6,23 @@
   <title>Absensi Digital QR Code</title>
   <!-- Tailwind CSS via CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- HTML5 QR Code Scanner via CDN -->
- <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- HTML5 QR Code Scanner via jsDelivr (lebih stabil dari unpkg) -->
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Fallback CDN otomatis jika jsDelivr gagal -->
+  <script>
+    if (typeof Html5QrCode === 'undefined') {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js';
+      document.head.appendChild(s);
+    }
+  </script>
   <!-- QRCode.js Generator via CDN -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
     #reader video {
       border-radius: 0.75rem;
       object-fit: cover;
+      width: 100% !important;
     }
     #reader {
       border: none !important;
@@ -84,6 +93,15 @@
             </svg>
             <span>Klik <b>"Mulai Kamera"</b> untuk mulai memindai</span>
           </div>
+        </div>
+
+        <!-- Alternatif Upload Foto QR (Anti-Gagal) -->
+        <div class="max-w-sm mx-auto mt-4 pt-4 border-t border-slate-100 text-center">
+          <p class="text-xs text-slate-500 mb-2">Kamera tidak terbuka? Pindai dari foto/gambar QR:</p>
+          <label class="inline-flex items-center gap-2 cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-4 py-2 rounded-lg transition">
+            <span>Pilih / Foto QR Code</span>
+            <input type="file" id="qrFileInput" accept="image/*" capture="environment" class="hidden" />
+          </label>
         </div>
 
         <!-- Notifikasi Hasil Scan -->
@@ -192,7 +210,7 @@
     // =========================================================================
     // KONFIGURASI: Ganti URL di bawah dengan Web App URL Google Apps Script Anda
     // =========================================================================
-    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbwLaLLr_-zd-uSO9HxCUXSC73D_N9M4wcl4r3V3pQDZMpWupQRHNqAiy-2DCt8SFCOd/exec';
+    const GAS_API_URL = 'https://script.google.com/macros/s/GANTI_DENGAN_ID_DEPLOYMENT_ANDA/exec';
 
     let html5QrCode = null;
     let isScanning = false;
@@ -209,7 +227,7 @@
     setInterval(updateClock, 1000);
     updateClock();
 
-    // 2. Efek Suara "Beep" (Web Audio API - tanpa file MP3)
+    // 2. Efek Suara "Beep" (Web Audio API)
     function playBeep(type = 'success') {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -221,20 +239,18 @@
 
         if (type === 'success') {
           osc.type = 'sine';
-          osc.frequency.setValueAtTime(880, ctx.currentTime); // Nada tinggi (Beep)
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
           gain.gain.setValueAtTime(0.15, ctx.currentTime);
           osc.start();
           osc.stop(ctx.currentTime + 0.15);
         } else {
           osc.type = 'sawtooth';
-          osc.frequency.setValueAtTime(280, ctx.currentTime); // Nada rendah (Error)
+          osc.frequency.setValueAtTime(280, ctx.currentTime);
           gain.gain.setValueAtTime(0.15, ctx.currentTime);
           osc.start();
           osc.stop(ctx.currentTime + 0.3);
         }
-      } catch (e) {
-        // Abaikan jika browser memblokir audio
-      }
+      } catch (e) {}
     }
 
     // 3. Navigasi Tab
@@ -258,29 +274,47 @@
       }
     }
 
-    // 4. Kontrol Kamera Scanner
-    function startScanner() {
+    // 4. Kontrol Kamera Scanner (Dengan Fallback Anti-Error)
+    async function startScanner() {
       if (isScanning) return;
-      document.getElementById('cameraPlaceholder').classList.add('hidden');
 
-      html5QrCode = new Html5QrCode('reader');
+      // Pastikan library sudah dimuat
+      if (typeof Html5QrCode === 'undefined') {
+        showNotification('error', 'Library scanner belum termuat. Silakan refresh halaman (Ctrl+F5) atau gunakan tombol "Pilih / Foto QR Code" di bawah.');
+        return;
+      }
+
+      document.getElementById('cameraPlaceholder').classList.add('hidden');
+      html5QrCode = html5QrCode || new Html5QrCode('reader');
       const config = { fps: 10, qrbox: { width: 220, height: 220 } };
 
-      html5QrCode.start(
-        { facingMode: 'environment' },
-        config,
-        onScanSuccess,
-        () => {} // Abaikan log frame kosong
-      ).then(() => {
+      const setRunningUI = () => {
         isScanning = true;
         document.getElementById('btnStartScan').disabled = true;
         document.getElementById('btnStartScan').className = 'bg-slate-200 text-slate-500 text-xs font-semibold px-4 py-2 rounded-lg cursor-not-allowed';
         document.getElementById('btnStopScan').disabled = false;
         document.getElementById('btnStopScan').className = 'bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold px-4 py-2 rounded-lg transition';
-      }).catch(err => {
-        document.getElementById('cameraPlaceholder').classList.remove('hidden');
-        showNotification('error', 'Gagal mengakses kamera. Pastikan izin kamera aktif dan halaman menggunakan HTTPS.');
-      });
+      };
+
+      try {
+        // Coba kamera belakang dulu (ideal untuk HP)
+        await html5QrCode.start({ facingMode: 'environment' }, config, onScanSuccess, () => {});
+        setRunningUI();
+      } catch (err1) {
+        try {
+          // Fallback ke kamera pertama yang tersedia (ideal untuk Laptop/Webcam)
+          const cameras = await Html5QrCode.getCameras();
+          if (!cameras || cameras.length === 0) {
+            throw new Error('Tidak ada kamera terdeteksi di perangkat ini.');
+          }
+          await html5QrCode.start(cameras[0].id, config, onScanSuccess, () => {});
+          setRunningUI();
+        } catch (err2) {
+          document.getElementById('cameraPlaceholder').classList.remove('hidden');
+          const msg = (err2 && err2.message) ? err2.message : String(err2);
+          showNotification('error', `Gagal membuka kamera: ${msg}. Pastikan izin kamera diizinkan di browser.`);
+        }
+      }
     }
 
     function stopScanner() {
@@ -297,7 +331,46 @@
       }
     }
 
-    // 5. Saat QR Code Berhasil Terbaca
+    // 5. Fallback Upload / Foto QR Code
+    document.getElementById('qrFileInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      showNotification('loading', 'Membaca QR Code dari foto...');
+
+      // Coba pakai html5-qrcode scanFile jika tersedia
+      if (typeof Html5QrCode !== 'undefined') {
+        try {
+          const tempScanner = new Html5QrCode('reader');
+          const decodedText = await tempScanner.scanFile(file, false);
+          onScanSuccess(decodedText);
+          e.target.value = '';
+          return;
+        } catch (err) {
+          // Lanjut ke fallback BarcodeDetector bawaan browser
+        }
+      }
+
+      // Fallback ke BarcodeDetector bawaan Chrome/Edge/Android
+      if ('BarcodeDetector' in window) {
+        try {
+          const detector = new BarcodeDetector({ formats: ['qr_code'] });
+          const bitmap = await createImageBitmap(file);
+          const codes = await detector.detect(bitmap);
+          if (codes.length > 0) {
+            onScanSuccess(codes[0].rawValue);
+            e.target.value = '';
+            return;
+          }
+        } catch (err) {}
+      }
+
+      playBeep('error');
+      showNotification('error', 'QR Code tidak terbaca dari foto. Pastikan gambar jelas, terang, dan tidak buram.');
+      e.target.value = '';
+    });
+
+    // 6. Saat QR Code Berhasil Terbaca
     function onScanSuccess(decodedText) {
       if (isProcessingScan) return;
       isProcessingScan = true;
@@ -306,7 +379,6 @@
       try {
         parsed = JSON.parse(decodedText);
       } catch (e) {
-        // Fallback jika QR hanya berisi teks biasa (misal hanya ID)
         parsed = { id: decodedText.trim(), nama: decodedText.trim(), divisi: '-' };
       }
 
@@ -319,7 +391,6 @@
 
       showNotification('loading', `Memproses absensi untuk ${parsed.nama || parsed.id}...`);
 
-      // Kirim POST menggunakan text/plain agar bebas CORS preflight di GAS
       fetch(GAS_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -344,12 +415,11 @@
           showNotification('error', `✕ ${result.message}`);
         }
       })
-      .catch(err => {
+      .catch(() => {
         playBeep('error');
         showNotification('error', 'Gagal terhubung ke server Google Sheets. Periksa URL Web App Anda.');
       })
       .finally(() => {
-        // Jeda 2.5 detik sebelum bisa scan QR berikutnya
         setTimeout(() => { isProcessingScan = false; }, 2500);
       });
     }
@@ -373,7 +443,7 @@
       box.textContent = message;
     }
 
-    // 6. Ambil Riwayat Absensi Hari Ini (GET)
+    // 7. Ambil Riwayat Absensi Hari Ini (GET)
     function fetchRiwayatHariIni() {
       const tbody = document.getElementById('riwayatTableBody');
       const info = document.getElementById('riwayatInfo');
@@ -415,7 +485,7 @@
         });
     }
 
-    // 7. Generate Kartu QR Code
+    // 8. Generate Kartu QR Code
     function generateQR(e) {
       e.preventDefault();
       const id = document.getElementById('genId').value.trim();
@@ -445,7 +515,7 @@
       document.getElementById('qrResultContainer').classList.remove('hidden');
     }
 
-    // 8. Download Kartu QR (Digabung jadi 1 gambar PNG lengkap dengan Nama & ID)
+    // 9. Download Kartu QR
     function downloadQRImage() {
       if (!lastGeneratedData) return;
       const qrCanvas = document.querySelector('#qrcode canvas');
@@ -456,11 +526,9 @@
       card.height = 500;
       const ctx = card.getContext('2d');
 
-      // Background kartu putih
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, card.width, card.height);
 
-      // Header indigo
       ctx.fillStyle = '#4f46e5';
       ctx.fillRect(0, 0, card.width, 72);
       ctx.fillStyle = '#ffffff';
@@ -468,10 +536,8 @@
       ctx.textAlign = 'center';
       ctx.fillText('KARTU ABSENSI DIGITAL', card.width / 2, 44);
 
-      // Gambar QR Code
       ctx.drawImage(qrCanvas, 100, 105, 200, 200);
 
-      // Teks Nama, ID, Divisi
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 22px sans-serif';
       ctx.fillText(lastGeneratedData.nama, card.width / 2, 355);
